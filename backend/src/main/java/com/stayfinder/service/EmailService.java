@@ -3,22 +3,33 @@ package com.stayfinder.service;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.http.MediaType;
+import org.springframework.http.client.SimpleClientHttpRequestFactory;
+import org.springframework.mail.MailException;
 import org.springframework.mail.javamail.JavaMailSender;
 import org.springframework.mail.javamail.MimeMessageHelper;
+import org.springframework.scheduling.annotation.Async;
 import org.springframework.stereotype.Service;
+import org.springframework.web.client.RestClient;
+import org.springframework.web.client.RestClientResponseException;
 
 import jakarta.mail.MessagingException;
 import jakarta.mail.internet.InternetAddress;
 import jakarta.mail.internet.MimeMessage;
 
 import java.io.UnsupportedEncodingException;
+import java.util.List;
+import java.util.Map;
 
 @Service
 @RequiredArgsConstructor
 @Slf4j
 public class EmailService {
 
+    private static final String BREVO_API_URL = "https://api.brevo.com/v3/smtp/email";
+
     private final JavaMailSender mailSender;
+    private final RestClient restClient = buildRestClient();
 
     @Value("${stayfinder.mail.from}")
     private String fromAddress;
@@ -29,12 +40,69 @@ public class EmailService {
     @Value("${stayfinder.mail.enabled:true}")
     private boolean mailEnabled;
 
+    @Value("${stayfinder.mail.provider:brevo}")
+    private String mailProvider;
+
+    @Value("${stayfinder.mail.brevo.api-key:}")
+    private String brevoApiKey;
+
+    private static RestClient buildRestClient() {
+        SimpleClientHttpRequestFactory factory = new SimpleClientHttpRequestFactory();
+        factory.setConnectTimeout(5000);
+        factory.setReadTimeout(10000);
+        return RestClient.builder()
+                .requestFactory(factory)
+                .build();
+    }
+
     /* ── Generic send ────────────────────────────────────────────── */
+    @Async
     public void send(String to, String subject, String htmlBody) {
+        dispatch(to, subject, htmlBody);
+    }
+
+    private void dispatch(String to, String subject, String htmlBody) {
         if (!mailEnabled) {
             log.debug("Email disabled — skipping send to {}: {}", to, subject);
             return;
         }
+        if ("brevo".equalsIgnoreCase(mailProvider)) {
+            sendViaBrevo(to, subject, htmlBody);
+        } else {
+            sendViaSmtp(to, subject, htmlBody);
+        }
+    }
+
+    private void sendViaBrevo(String to, String subject, String htmlBody) {
+        if (brevoApiKey == null || brevoApiKey.isBlank()) {
+            log.warn("BREVO_API_KEY is not configured — skipping email to {}: {}", to, subject);
+            return;
+        }
+        try {
+            Map<String, Object> payload = Map.of(
+                    "sender", Map.of("name", fromName, "email", fromAddress),
+                    "to", List.of(Map.of("email", to)),
+                    "subject", subject,
+                    "htmlContent", htmlBody
+            );
+            restClient.post()
+                    .uri(BREVO_API_URL)
+                    .header("api-key", brevoApiKey)
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .accept(MediaType.APPLICATION_JSON)
+                    .body(payload)
+                    .retrieve()
+                    .toBodilessEntity();
+            log.info("Email sent via Brevo to {}: {}", to, subject);
+        } catch (RestClientResponseException e) {
+            log.error("Brevo API error ({}) sending email to {}: {}",
+                    e.getStatusCode(), to, e.getResponseBodyAsString());
+        } catch (Exception e) {
+            log.error("Failed to send email via Brevo to {}: {}", to, e.getMessage());
+        }
+    }
+
+    private void sendViaSmtp(String to, String subject, String htmlBody) {
         try {
             MimeMessage msg     = mailSender.createMimeMessage();
             MimeMessageHelper h = new MimeMessageHelper(msg, true, "UTF-8");
@@ -44,13 +112,14 @@ public class EmailService {
             h.setSubject(subject);
             h.setText(htmlBody, true);
             mailSender.send(msg);
-            log.info("Email sent to {}: {}", to, subject);
-        } catch (MessagingException | UnsupportedEncodingException e) {
-            log.error("Failed to send email to {}: {}", to, e.getMessage());
+            log.info("Email sent via SMTP to {}: {}", to, subject);
+        } catch (MailException | MessagingException | UnsupportedEncodingException e) {
+            log.error("Failed to send email via SMTP to {}: {}", to, e.getMessage());
         }
     }
 
     /* ── Email Verification ──────────────────────────────────────── */
+    @Async
     public void sendVerificationEmail(String to, String fullName, String verificationUrl) {
         String subject = "Verify your email — StayFinder";
         String body    = baseTemplate(
@@ -76,10 +145,11 @@ public class EmailService {
             </p>
             """.formatted(verificationUrl, verificationUrl)
         );
-        send(to, subject, body);
+        dispatch(to, subject, body);
     }
 
     /* ── Booking Confirmed ───────────────────────────────────────── */
+    @Async
     public void sendBookingConfirmed(String to, String guestName,
                                      String propertyTitle, String city,
                                      String checkIn, String checkOut,
@@ -112,10 +182,11 @@ public class EmailService {
                 totalAmount, referenceId
             )
         );
-        send(to, subject, body);
+        dispatch(to, subject, body);
     }
 
     /* ── Booking Cancelled ───────────────────────────────────────── */
+    @Async
     public void sendBookingCancelled(String to, String guestName,
                                      String propertyTitle, String referenceId) {
         String subject = "Booking Cancelled — " + propertyTitle;
@@ -128,10 +199,11 @@ public class EmailService {
             <p style="color:#717171">If you didn't request this cancellation, please contact support.</p>
             """.formatted(propertyTitle, referenceId)
         );
-        send(to, subject, body);
+        dispatch(to, subject, body);
     }
 
     /* ── Booking Modified ────────────────────────────────────────── */
+    @Async
     public void sendBookingModified(String to, String guestName,
                                     String propertyTitle,
                                     String newCheckIn, String newCheckOut,
@@ -153,10 +225,11 @@ public class EmailService {
             <p style="font-size:13px;color:#717171">Reference: <strong>%s</strong></p>
             """.formatted(propertyTitle, newCheckIn, newCheckOut, newTotal, referenceId)
         );
-        send(to, subject, body);
+        dispatch(to, subject, body);
     }
 
     /* ── Property Approved ───────────────────────────────────────── */
+    @Async
     public void sendPropertyApproved(String to, String hostName, String propertyTitle) {
         String subject = "Your listing is live! 🎉";
         String body    = baseTemplate(
@@ -168,10 +241,11 @@ public class EmailService {
             <p>Guests can now find and book your property.</p>
             """.formatted(propertyTitle)
         );
-        send(to, subject, body);
+        dispatch(to, subject, body);
     }
 
     /* ── Property Rejected ───────────────────────────────────────── */
+    @Async
     public void sendPropertyRejected(String to, String hostName, String propertyTitle) {
         String subject = "Listing Update Required — " + propertyTitle;
         String body    = baseTemplate(
@@ -182,10 +256,11 @@ public class EmailService {
             <p>Please review our listing guidelines and resubmit with the required updates.</p>
             """.formatted(propertyTitle)
         );
-        send(to, subject, body);
+        dispatch(to, subject, body);
     }
 
     /* ── New Review ──────────────────────────────────────────────── */
+    @Async
     public void sendNewReview(String to, String hostName,
                                String propertyTitle, String guestName,
                                String rating) {
@@ -199,10 +274,11 @@ public class EmailService {
             <p>Log in to StayFinder to read the full review.</p>
             """.formatted(guestName, rating, propertyTitle)
         );
-        send(to, subject, body);
+        dispatch(to, subject, body);
     }
 
     /* ── Welcome Email ───────────────────────────────────────────── */
+    @Async
     public void sendWelcome(String to, String fullName) {
         String subject = "Welcome to StayFinder! 🏠";
         String body    = baseTemplate(
@@ -215,7 +291,7 @@ public class EmailService {
             <p>Happy travels! 🌍</p>
             """
         );
-        send(to, subject, body);
+        dispatch(to, subject, body);
     }
 
     /* ── HTML Base Template ──────────────────────────────────────── */

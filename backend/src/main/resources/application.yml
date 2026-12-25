@@ -56,19 +56,22 @@ spring:
       properties:
         spring.json.trusted.packages: "com.stayfinder.kafka"
 
-  # ── Email (Gmail SMTP) ─────────────────────────────────────────────
+  # ── Email (SMTP fallback for local dev) ────────────────────────────
   mail:
-    host:     smtp.gmail.com
-    port:     587
+    host:     ${MAIL_HOST:smtp.gmail.com}
+    port:     ${MAIL_PORT:587}
     username: ${MAIL_USERNAME:}
     password: ${MAIL_PASSWORD:}
     properties:
       mail:
         smtp:
-          auth:     true
+          auth:              true
           starttls:
-            enable:   true
-            required: true
+            enable:          true
+            required:        true
+          connectiontimeout: 5000
+          timeout:           5000
+          writetimeout:      5000
         debug: false
 
 # ── JWT ───────────────────────────────────────────────────────────────
@@ -86,8 +89,11 @@ stayfinder:
   frontend-url: ${FRONTEND_URL:http://localhost:3000}
   mail:
     enabled:   ${MAIL_ENABLED:true}
+    provider:  ${MAIL_PROVIDER:brevo}
     from:      ${MAIL_FROM:${MAIL_USERNAME:stayfinder@gmail.com}}
     from-name: ${MAIL_FROM_NAME:StayFinder}
+    brevo:
+      api-key: ${BREVO_API_KEY:}
 
 # ── Google Gemini AI ──────────────────────────────────────────────────
 gemini:
